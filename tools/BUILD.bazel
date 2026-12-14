@@ -33,6 +33,11 @@ alias(
     actual = "//tools/def_file_generator",
 )
 
+alias(
+    name = "module_split",
+    actual = "//tools/module_split",
+)
+
 bzl_library(
     name = "defs",
     srcs = ["defs.bzl"],

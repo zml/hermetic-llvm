@@ -1,0 +1,135 @@
+load("@llvm//:defs.bzl", "exec_test")
+load("@llvm//:module_split.bzl", "llvm_split_module")
+load("@llvm//toolchain:selects.bzl", "platform_llvm_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "prepass",
+    srcs = ["prepass.cc"],
+    hdrs = ["prepass.h"],
+    copts = ["-std=c++17"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "@llvm-project//llvm:Analysis",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:IPO",
+        "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+    ],
+)
+
+cc_library(
+    name = "partitioner",
+    srcs = ["partitioner.cc"],
+    hdrs = ["partitioner.h"],
+    copts = ["-std=c++17"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+cc_library(
+    name = "materializer",
+    srcs = ["materializer.cc"],
+    hdrs = ["materializer.h"],
+    copts = ["-std=c++17"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":partitioner",
+        "@llvm-project//llvm:Analysis",
+        "@llvm-project//llvm:BitReader",
+        "@llvm-project//llvm:BitWriter",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:IPO",
+        "@llvm-project//llvm:LTO",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TransformUtils",
+    ],
+)
+
+cc_binary(
+    name = "module_split",
+    srcs = ["main.cc"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":materializer",
+        ":partitioner",
+        ":prepass",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:IRReader",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+exec_test(
+    cc_test,
+    name = "test",
+    size = "small",
+    srcs = ["module_split_test.cc"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":materializer",
+        ":partitioner",
+        ":prepass",
+        "@llvm-project//llvm:AsmParser",
+        "@llvm-project//llvm:BitReader",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+alias(
+    name = "clang_for_test",
+    actual = platform_llvm_binary("clang"),
+    visibility = ["//visibility:private"],
+)
+
+alias(
+    name = "llvm_nm_for_test",
+    actual = platform_llvm_binary("llvm-nm"),
+    visibility = ["//visibility:private"],
+)
+
+genrule(
+    name = "sample_raw_bc",
+    testonly = True,
+    srcs = ["testdata/sample.ll"],
+    outs = ["sample.raw.bc"],
+    cmd = "$(execpath :clang_for_test) -x ir -emit-llvm -c -Wno-override-module $< -o $@",
+    tools = [":clang_for_test"],
+    visibility = ["//visibility:private"],
+)
+
+llvm_split_module(
+    name = "sample_split",
+    testonly = True,
+    src = ":sample_raw_bc",
+    num_partitions = 3,
+    verify = True,
+    visibility = ["//visibility:private"],
+)
+
+exec_test(
+    sh_test,
+    name = "starlark_test",
+    size = "small",
+    srcs = ["starlark_test.sh"],
+    data = [":sample_split"],
+    env = {
+        "CLANG": "$(rootpath :clang_for_test)",
+        "LLVM_NM": "$(rootpath :llvm_nm_for_test)",
+        "SHARDS": "$(rootpaths :sample_split)",
+    },
+    tools = [
+        ":clang_for_test",
+        ":llvm_nm_for_test",
+    ],
+)
